@@ -1,5 +1,9 @@
 const $ = id => document.getElementById(id);
-const api = async (u, o) => (await fetch(u, o)).json();
+const api = async (u, o) => {
+  const response = await fetch(u, o);
+  if (!response.ok) throw new Error(`${u} returned HTTP ${response.status}`);
+  return response.json();
+};
 const room = $('room');
 const SUN = '#e8a317', LEAF = '#2f7d5b', PINE = '#12372a';
 
@@ -41,6 +45,7 @@ function drawFloors(rows) {
 }
 
 async function refresh() {
+  try {
   const sel = encodeURIComponent(room.value);
   const [s, l, h, f] = await Promise.all([api('/api/summary'), api('/api/latest'),
     api('/api/history?room=' + sel), api('/api/forecast?room=' + sel)]);
@@ -59,13 +64,22 @@ async function refresh() {
   $('alerts').innerHTML = s.alerts.map(([lvl, msg]) => `<li class="${lvl}">${msg}</li>`).join('');
   $('model-info').textContent =
     `Random Forest trained on ${s.model.samples} readings. Average error ${s.model.mae} kW, R² ${s.model.r2}.`;
+  } catch (error) {
+    console.error('GreenGrid refresh failed:', error);
+    $('model-info').textContent = `Dashboard update failed: ${error.message}. Check /health and the server logs.`;
+  }
 }
 
 room.addEventListener('change', refresh);
 $('retrain').addEventListener('click', async () => {
   $('model-info').textContent = 'Retraining…';
-  await api('/api/retrain', { method: 'POST' });
-  refresh();
+  try {
+    await api('/api/retrain', { method: 'POST' });
+    await refresh();
+  } catch (error) {
+    console.error('GreenGrid model retraining failed:', error);
+    $('model-info').textContent = `Model retraining failed: ${error.message}`;
+  }
 });
 refresh();
 setInterval(refresh, 5000);

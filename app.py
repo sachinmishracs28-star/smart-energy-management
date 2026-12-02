@@ -7,6 +7,8 @@ import ml_model as ml
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB = os.environ.get("ENERGY_DB_PATH", os.path.join(BASE_DIR, "energy_v2.db"))
+# Ensure a configured database directory exists (for example, /tmp on Render).
+os.makedirs(os.path.dirname(os.path.abspath(DB)), exist_ok=True)
 TARIFF = 8.0     # Rs per kWh (assumption)
 CO2 = 0.82       # kg CO2 per kWh grid electricity (approx. India average)
 app = Flask(__name__)
@@ -33,6 +35,32 @@ def save(c, r):
     c.execute("INSERT INTO readings(ts,room,hour,temperature,occupancy,lux,energy,solar) "
               "VALUES(:ts,:room,:hour,:temperature,:occupancy,:lux,:energy,:solar)", r)
 
+def recover_corrupt_db():
+    """Move a corrupted SQLite database and its sidecar files aside."""
+    if not os.path.exists(DB):
+        return
+
+    try:
+        with sqlite3.connect(DB, timeout=10) as check:
+            result = check.execute("PRAGMA quick_check").fetchone()
+
+        if result and result[0] == "ok":
+            return
+
+        raise sqlite3.DatabaseError(f"SQLite quick_check failed: {result}")
+
+    except sqlite3.DatabaseError:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        damaged = f"{DB}.corrupt-{stamp}"
+
+        app.logger.exception("Corrupted SQLite database detected")
+
+        for suffix in ("", "-wal", "-shm"):
+            source = DB + suffix
+            if os.path.exists(source):
+                os.replace(source, damaged + suffix)
+
+        app.logger.warning("Damaged database files preserved as %s", damaged)
 def init_db():
     # WAL allows dashboard reads while the simulator writes new readings.
     with db() as c:
@@ -97,6 +125,17 @@ def alerts(rows):
 def index():
     return render_template("index.html", rooms=list(sim.ROOMS))
 
+@app.route("/health")
+def health():
+    """Lightweight deployment diagnostic; reports DB integrity without exposing readings."""
+    try:
+        with db() as c:
+            check = c.execute("PRAGMA quick_check").fetchone()[0]
+        return jsonify({"status": "ok", "database": check}), 200
+    except sqlite3.DatabaseError:
+        app.logger.exception("Database health check failed")
+        return jsonify({"status": "error", "database": "unavailable"}), 500
+
 @app.route("/api/latest")
 def api_latest():
     return jsonify(latest_rows())
@@ -159,6 +198,7 @@ def api_retrain():
 
 # Initialize data and start the simulated IoT gateway when the app is imported by
 # either the local Python runner or a production WSGI server such as Gunicorn.
+recover_corrupt_db()
 init_db()
 _gateway = threading.Thread(target=live_loop, daemon=True, name="simulated-iot-gateway")
 _gateway.start()
