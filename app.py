@@ -36,25 +36,31 @@ def save(c, r):
               "VALUES(:ts,:room,:hour,:temperature,:occupancy,:lux,:energy,:solar)", r)
 
 def recover_corrupt_db():
-    """Preserve a damaged SQLite file, then let startup create a clean database."""
+    """Move a corrupted SQLite database and its sidecar files aside."""
     if not os.path.exists(DB):
         return
+
     try:
         with sqlite3.connect(DB, timeout=10) as check:
             result = check.execute("PRAGMA quick_check").fetchone()
+
         if result and result[0] == "ok":
             return
+
         raise sqlite3.DatabaseError(f"SQLite quick_check failed: {result}")
+
     except sqlite3.DatabaseError:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         damaged = f"{DB}.corrupt-{stamp}"
-        app.logger.exception("SQLite database is damaged; preserving it as %s", damaged)
+
+        app.logger.exception("Corrupted SQLite database detected")
+
         for suffix in ("", "-wal", "-shm"):
             source = DB + suffix
             if os.path.exists(source):
-                target = damaged + suffix
-                os.replace(source, target)
+                os.replace(source, damaged + suffix)
 
+        app.logger.warning("Damaged database files preserved as %s", damaged)
 def init_db():
     # WAL allows dashboard reads while the simulator writes new readings.
     with db() as c:
